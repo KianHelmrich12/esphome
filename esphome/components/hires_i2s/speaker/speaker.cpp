@@ -39,6 +39,9 @@ static constexpr size_t MAX_BYTES_PER_MS = 96 * MAX_INPUT_BYTES_PER_FRAME;
 
 static constexpr uint32_t UNITY_GAIN = 1 << 16;  // Q16
 static constexpr float VOLUME_MIN_DB = -49.0f;   // gleiche Kurve wie i2s_audio
+// Darunter gilt die Lautstärke als 0. Media Player hinterlassen beim Herunterregeln oft einen Rest knapp über 0.
+// Eigene Konstante statt speaker::Speaker::is_silent_(), das es erst ab ESPHome 2026.10 gibt.
+static constexpr float SILENT_VOLUME = 0.001f;
 
 static constexpr TickType_t WRITE_TIMEOUT = pdMS_TO_TICKS(100);
 static constexpr uint32_t TASK_STACK_SIZE = 4096;
@@ -238,7 +241,7 @@ void HiResI2SSpeaker::update_gain_() {
     return;
   }
 #endif
-  if (this->is_silent_()) {
+  if (this->mute_state_ || this->volume_ < SILENT_VOLUME) {
     this->gain_q16_ = 0;
   } else if (this->volume_ >= 1.0f) {
     this->gain_q16_ = UNITY_GAIN;

@@ -1,5 +1,5 @@
 # Vollständiges Beispiel: ESP32-S3 N16R8 + PCM5102A + Music Assistant (Sendspin).
-# Kompiliert mit ESPHome 2026.10.0-dev.
+# Kompiliert mit ESPHome 2026.8.2 und 2026.10.0-dev.
 esphome:
   name: hires-dac
   friendly_name: HiRes DAC
@@ -30,6 +30,7 @@ wifi:
 external_components:
   - source: github://UnlegitWolfHD/esphome@hires-i2s
     components: [hires_i2s]
+    refresh: 1h
 
 # Music Assistant findet das Gerät per mDNS und streamt über Sendspin.
 sendspin:
@@ -40,8 +41,6 @@ media_source:
     id: sendspin_source
     # Rate, die Music Assistant liefert. Der Speaker taktet den I2S-Bus direkt darauf, am ESP wird nichts resampelt.
     sample_rate: 96000
-    # Verlustfrei: FLAC bevorzugt, PCM als Fallback. Opus ginge nur mit 48 kHz / 16 Bit.
-    codecs: [flac, pcm]
     task_stack_in_psram: true
 
 speaker:

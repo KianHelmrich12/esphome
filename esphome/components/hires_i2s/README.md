@@ -18,7 +18,8 @@ Konfiguration liegt in [`example.yaml`](example.yaml).
 - liefert ISR-genaue Abspiel-Zeitstempel, die **Sendspin** (Music Assistant) für die Synchronisation braucht,
 - kann Sendspin optional **24 Bit** bei Music Assistant anmelden lassen (`sendspin_bit_depth: 24`).
 
-Getesteter Stand: kompiliert mit ESPHome 2026.10.0-dev (ESP-IDF 5.5.5) für ESP32-S3. **Noch nicht auf Hardware getestet.**
+Getesteter Stand: kompiliert für ESP32-S3 mit ESPHome **2026.8.2** und **2026.10.0-dev**. **Noch nicht auf Hardware
+getestet.** Versionsunterschiede stehen unter [Kompatibilität](#kompatibilität).
 
 ## Entscheidung: passt die Komponente?
 
@@ -38,6 +39,7 @@ Getesteter Stand: kompiliert mit ESPHome 2026.10.0-dev (ESP-IDF 5.5.5) für ESP3
 external_components:
   - source: github://UnlegitWolfHD/esphome@hires-i2s
     components: [hires_i2s]
+    refresh: 1h
 ```
 
 `components: [hires_i2s]` ist Pflicht: Die Quelle ist ein ESPHome-Fork, ohne die Liste verweigert ESPHome den Import.
@@ -110,7 +112,7 @@ media_source:
   - platform: sendspin
     id: sendspin_source
     sample_rate: 96000       # diese Rate liefert Music Assistant; sie sollte zu speaker.sample_rate passen
-    codecs: [flac, pcm]      # opus nur bei 48000 und immer 16 Bit
+    # ab ESPHome 2026.10 zusätzlich möglich: codecs: [flac, pcm]  (opus nur bei 48000 und immer 16 Bit)
     task_stack_in_psram: true
 
 media_player:
@@ -222,6 +224,25 @@ Zustandsmaschine: `start()`/`stop()`/`finish()` setzen Bits in einer Event-Group
    `esphome/components/sendspin/__init__.py` und läuft mit `CoroPriority.LATE`, damit der Aufruf nach dem des Hubs
    kommt. Ändert ESPHome diese Felder, schlägt der Build fehl; dann die Liste angleichen.
 
+## Kompatibilität
+
+| Thema | ESPHome 2026.8.x | ESPHome 2026.10.0-dev |
+|---|---|---|
+| Komponente kompiliert | ja (getestet 2026.8.2) | ja |
+| `media_source` sendspin: Option `codecs` | gibt es nicht (fest: FLAC, Opus nur bei 48 kHz, PCM) | vorhanden |
+| `sendspin_bit_depth` | funktioniert, übernimmt die feste Codec-Liste | funktioniert, übernimmt `codecs` |
+| Lautstärke 0 mit `audio_dac` | DAC wird nur über `mute` stumm | DAC wird auch bei Lautstärke 0 stumm |
+
+Regeln für Codeänderungen, damit beide Versionen bauen:
+
+- In C++ nur `speaker::Speaker`-Mitglieder verwenden, die es in 2026.8 gibt. Nicht verwenden: `is_silent_()` und
+  `speaker::SILENT_VOLUME_THRESHOLD` (beide erst ab 2026.10); die Komponente hat dafür die eigene Konstante `SILENT_VOLUME`.
+- In Python aus `esphome.components.sendspin` nur `DOMAIN`, `CODEC_FORMAT_*`, `CONF_FIXED_DELAY`,
+  `CONF_INITIAL_STATIC_DELAY`, `CONF_DECODE_MEMORY`, `MEMORY_LOCATION_ENUM`, `AudioSupportedFormatObject` und
+  `PlayerRoleConfig` verwenden. `CONF_CODECS`, `CODECS` und `CODEC_OPUS` gibt es erst ab 2026.10.
+- Nach jeder Änderung mit beiden Versionen kompilieren. Eine ältere Version lässt sich getrennt installieren, z. B.
+  `uv venv v82 && uv pip install --python v82 esphome==2026.8.2`.
+
 ## Fehlerbilder
 
 | Symptom / Log | Ursache | Lösung |
@@ -234,6 +255,8 @@ Zustandsmaschine: `start()`/`stop()`/`finish()` setzen Bits in einer Event-Group
 | `'sendspin_bit_depth' needs a 'media_source' with 'platform: sendspin'` | Option ohne Sendspin-Quelle | Option entfernen oder Weg A konfigurieren |
 | `Incompatible bits per sample. Only 16 bits per sample is supported` | Weg B mit 24-Bit-Quelle | ESPHome-Grenze von `platform: speaker`; Weg A nutzen |
 | Music Assistant spielt nur 16 Bit | `sendspin_bit_depth` fehlt oder der Server wählt 16 Bit | Option setzen; die Formatwahl trifft Music Assistant |
+| `has no member named 'is_silent_'` oder `module 'esphome.components.sendspin' has no attribute 'CONF_CODECS'` | alter Stand des Branches mit ESPHome 2026.8.x; beide sind behoben | Cache erneuern: `refresh: 0s` setzen oder `.esphome/external_components/` löschen, dann neu kompilieren |
+| Änderungen am Branch kommen nicht an | ESPHome lädt Git-Quellen nur nach Ablauf von `refresh` neu (Standard 1 Tag) | `refresh` kürzer setzen oder `.esphome/external_components/` löschen |
 
 ## Grenzen
 

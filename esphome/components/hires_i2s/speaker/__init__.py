@@ -115,25 +115,38 @@ async def to_code(config):
 
 
 # LATE läuft nach dem to_code() des Sendspin-Hubs, dieser Aufruf ersetzt also dessen Player-Konfiguration.
-# ponytail: spiegelt die Felder aus esphome/components/sendspin/__init__.py; entfernen, sobald ESPHome die
-# Bit-Tiefe selbst konfigurierbar macht. Ändert ESPHome die Felder, bricht der Build laut statt still.
+# ponytail: spiegelt die Felder aus esphome/components/sendspin/__init__.py (geprüft: 2026.8.2 und 2026.10.0-dev);
+# entfernen, sobald ESPHome die Bit-Tiefe selbst konfigurierbar macht. Ändert ESPHome die Felder, bricht der Build
+# laut statt still.
 @coroutine_with_priority(CoroPriority.LATE)
 async def _announce_sendspin_bit_depth(bit_depth: int) -> None:
     from esphome.components import sendspin
 
     player = CORE.data[sendspin.DOMAIN].player_config
     hub = await cg.get_variable(CORE.config[sendspin.DOMAIN][CONF_ID])
+    sample_rate = player[CONF_SAMPLE_RATE]
+
+    # Die YAML-Option "codecs" gibt es erst ab 2026.10. Ohne sie gilt der ESPHome-Standard: FLAC, Opus (nur 48 kHz),
+    # PCM. Die Codec-Namen sind in beiden Versionen gleich, die Enum-Werte heißen überall CODEC_FORMAT_*.
+    codec_formats = {
+        "flac": sendspin.CODEC_FORMAT_FLAC,
+        "opus": sendspin.CODEC_FORMAT_OPUS,
+        "pcm": sendspin.CODEC_FORMAT_PCM,
+    }
+    codecs = player.get("codecs") or [
+        codec for codec in codec_formats if codec != "opus" or sample_rate == 48000
+    ]
 
     formats = [
         cg.StructInitializer(
             sendspin.AudioSupportedFormatObject,
-            ("codec", sendspin.CODECS[codec]),
+            ("codec", codec_formats[str(codec)]),
             ("channels", channels),
-            ("sample_rate", player[CONF_SAMPLE_RATE]),
+            ("sample_rate", sample_rate),
             # Opus kennt nur 16 Bit. FLAC und PCM kommen in der gewünschten Tiefe.
-            ("bit_depth", 16 if codec == sendspin.CODEC_OPUS else bit_depth),
+            ("bit_depth", 16 if str(codec) == "opus" else bit_depth),
         )
-        for codec in player[sendspin.CONF_CODECS]
+        for codec in codecs
         for channels in (2, 1)
     ]
     fields = [
