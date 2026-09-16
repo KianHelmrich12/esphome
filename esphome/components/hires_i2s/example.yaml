@@ -1,0 +1,70 @@
+# Vollständiges Beispiel: ESP32-S3 N16R8 + PCM5102A + Music Assistant (Sendspin).
+# Kompiliert mit ESPHome 2026.10.0-dev.
+esphome:
+  name: hires-dac
+  friendly_name: HiRes DAC
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+# N16R8: 8 MB Octal-PSRAM. Hier liegen der Speaker-Ringpuffer und die Sendspin-Puffer.
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+api:
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://UnlegitWolfHD/esphome@hires-i2s
+    components: [hires_i2s]
+
+# Music Assistant findet das Gerät per mDNS und streamt über Sendspin.
+sendspin:
+  task_stack_in_psram: true
+
+media_source:
+  - platform: sendspin
+    id: sendspin_source
+    # Rate, die Music Assistant liefert. Der Speaker taktet den I2S-Bus direkt darauf, am ESP wird nichts resampelt.
+    sample_rate: 96000
+    # Verlustfrei: FLAC bevorzugt, PCM als Fallback. Opus ginge nur mit 48 kHz / 16 Bit.
+    codecs: [flac, pcm]
+    task_stack_in_psram: true
+
+speaker:
+  - platform: hires_i2s
+    id: hires_dac
+    bclk_pin: GPIO5   # PCM5102A BCK
+    lrclk_pin: GPIO6  # PCM5102A LCK
+    dout_pin: GPIO7   # PCM5102A DIN
+    bits_per_sample: 32
+    sample_rate: 96000
+    buffer_duration: 1000ms
+    # Meldet FLAC/PCM mit 24 Bit bei Music Assistant an (ESPHome-Standard: 16 Bit).
+    sendspin_bit_depth: 24
+
+# speaker_source verbindet Sendspin mit dem Speaker. Lautstärke-Befehle aus Music Assistant laufen über
+# Sendspin -> media_player -> hires_dac.set_volume() und werden erst dort in 32 Bit gerechnet.
+media_player:
+  - platform: speaker_source
+    id: hires_player
+    name: HiRes DAC
+    volume_initial: 0.3
+    media_pipeline:
+      speaker: hires_dac
+      format: FLAC
+      sources:
+        - sendspin_source
