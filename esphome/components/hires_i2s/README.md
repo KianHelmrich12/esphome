@@ -42,6 +42,10 @@ external_components:
 
 `components: [hires_i2s]` ist Pflicht: Die Quelle ist ein ESPHome-Fork, ohne die Liste verweigert ESPHome den Import.
 
+ESPHome klont dafür den ganzen Fork (rund 9000 Dateien) nach `<Konfigurationsordner>/.esphome/external_components/`.
+Unter Windows mit deaktivierten langen Pfaden scheitert das in tief verschachtelten Ordnern mit `Filename too long`.
+Dann den Konfigurationsordner kurz halten (z. B. `D:\esphome-config`). Im Home-Assistant-Add-on (Linux) tritt das nicht auf.
+
 ### 2. Plattform und PSRAM
 
 ```yaml
