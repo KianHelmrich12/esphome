@@ -1966,7 +1966,7 @@ def test_run_gh_command_retries_transient_error(second_error: str) -> None:
 
 
 def test_run_gh_command_gives_up_after_max_attempts() -> None:
-    """A persistent transient error raises after the third attempt."""
+    """A persistent transient error raises after the fifth attempt."""
     with (
         patch(
             "helpers.subprocess.run",
@@ -1977,8 +1977,8 @@ def test_run_gh_command_gives_up_after_max_attempts() -> None:
     ):
         run_gh_command(["gh", "pr", "diff", "123", "--name-only"])
 
-    assert mock_run.call_count == 3
-    assert mock_sleep.call_count == 2
+    assert mock_run.call_count == 5
+    assert mock_sleep.call_count == 4
 
 
 @pytest.mark.parametrize(
@@ -2143,10 +2143,7 @@ def test_no_orphan_integration_fixtures() -> None:
     fixtures_dir = (Path(__file__).parent.parent / "integration" / "fixtures").resolve()
     fixtures = list(fixtures_dir.glob("*.yaml"))
     assert fixtures, f"no fixtures found under {fixtures_dir}"
-    # cache_init is covered via INTEGRATION_TESTS_TRIGGER_FILES instead
-    orphans = [
-        f.stem for f in fixtures if f.stem != "cache_init" and f.stem not in mapping
-    ]
+    orphans = [f.stem for f in fixtures if f.stem not in mapping]
     assert not orphans, f"fixtures invisible to CI test selection: {orphans}"
 
 
@@ -2175,3 +2172,10 @@ def test_lpt_partition_tie_determinism() -> None:
     items = [f"i{n}" for n in range(4)]
     weights = dict.fromkeys(items, 1.0)
     assert helpers.lpt_partition(items, weights, 2) == [["i0", "i2"], ["i1", "i3"]]
+
+
+def test_lpt_partition_continues_from_groups() -> None:
+    """Seeded groups count toward the balance and keep their items first."""
+    weights = {"a": 5.0, "b": 1.0, "c": 1.0, "d": 1.0}
+    groups = helpers.lpt_partition(["c", "d"], weights, 2, groups=[["a"], ["b"]])
+    assert groups == [["a"], ["b", "c", "d"]]

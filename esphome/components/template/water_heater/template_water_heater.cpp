@@ -5,11 +5,12 @@
 
 namespace esphome::template_ {
 
-static const char *const TAG = "template.water_heater";
+ESPHOME_LOG_TAG(TAG, "template.water_heater");
 
 TemplateWaterHeater::TemplateWaterHeater() = default;
 
 void TemplateWaterHeater::setup() {
+#ifdef USE_WATER_HEATER_PREFERENCES
   if (this->restore_mode_ == TemplateWaterHeaterRestoreMode::WATER_HEATER_RESTORE ||
       this->restore_mode_ == TemplateWaterHeaterRestoreMode::WATER_HEATER_RESTORE_AND_CALL) {
     auto restore = this->restore_state_();
@@ -18,6 +19,7 @@ void TemplateWaterHeater::setup() {
       restore->perform();
     }
   }
+#endif
   if (!this->current_temperature_f_.has_value() && !this->target_temperature_f_.has_value() &&
       !this->mode_f_.has_value() && !this->away_f_.has_value() && !this->is_on_f_.has_value())
     this->disable_loop();
@@ -32,6 +34,7 @@ water_heater::WaterHeaterTraits TemplateWaterHeater::traits() {
   }
 
   traits.set_supports_current_temperature(true);
+  traits.set_temperature_unit(this->temperature_unit_);
   if (this->target_temperature_f_.has_value()) {
     traits.add_feature_flags(water_heater::WATER_HEATER_SUPPORTS_TARGET_TEMPERATURE);
   }
@@ -91,7 +94,11 @@ void TemplateWaterHeater::loop() {
     }
   }
 
-  if (changed) {
+  // The first value always publishes, even one equal to the default (mode OFF, say), or the
+  // entity would report unknown forever.
+  const bool has_value =
+      curr_temp.has_value() || target_temp.has_value() || new_mode.has_value() || away.has_value() || is_on.has_value();
+  if (changed || (has_value && !this->has_state())) {
     this->publish_state();
   }
 }
@@ -133,7 +140,9 @@ void TemplateWaterHeater::control(const water_heater::WaterHeaterCall &call) {
     }
   }
 
-  this->set_trigger_.trigger();
+#ifdef USE_TEMPLATE_WATER_HEATER_SET_ACTION
+  this->set_action_();
+#endif
 
   if (this->optimistic_) {
     this->publish_state();

@@ -2,12 +2,21 @@ import logging
 
 import esphome.codegen as cg
 from esphome.components.noise import (
-    encryption_schema,
+    ENCRYPTION_SCHEMA,
     new_psk_progmem,
     static_encryption_key,
+    validate_encryption_key,
 )
-from esphome.components.ota import BASE_OTA_SCHEMA, OTAComponent, ota_to_code
-from esphome.config_helpers import filter_source_files_from_defines, merge_config
+from esphome.components.ota import (
+    BASE_OTA_SCHEMA,
+    DOMAIN as OTA_DOMAIN,
+    OTAComponent,
+    ota_to_code,
+)
+from esphome.config_helpers import (
+    filter_source_files_from_defines,
+    merge_platform_entries,
+)
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_API,
@@ -24,11 +33,21 @@ from esphome.const import (
     CONF_SAFE_MODE,
     CONF_VERSION,
     CONF_WEB_SERVER,
+    PLATFORM_BK72XX,
+    PLATFORM_ESP32,
+    PLATFORM_ESP8266,
+    PLATFORM_HOST,
+    PLATFORM_LN882X,
+    PLATFORM_RP2,
+    PLATFORM_RTL87XX,
 )
 from esphome.core import CORE, coroutine_with_priority
 from esphome.coroutine import CoroPriority
+from esphome.espota2 import CONF_ALLOW_PLAINTEXT_UPLOAD, CONF_OLD_KEY, DEFAULT_OTA_PORTS
 import esphome.final_validate as fv
 from esphome.types import ConfigType
+
+from .. import DOMAIN
 
 CONF_ALLOW_PARTITION_ACCESS = "allow_partition_access"
 
@@ -40,12 +59,18 @@ DEPENDENCIES = ["network"]
 
 
 def AUTO_LOAD(config: ConfigType) -> list[str]:
-    """Auto-load noise only when encryption is configured; the api key offer
-    inherits it from the api component."""
-    base = ["sha256", "socket"]
+    """Auto-load sha256 only for password auth and noise only when encryption is
+    configured; the api key offer inherits noise from the api component."""
     # A falsy config is a tooling probe for the maximal set
-    if not config or CONF_ENCRYPTION in config:
-        return base + ["noise"]
+    if not config:
+        return ["sha256", "socket", "noise"]
+    base = ["socket"]
+    # Keyed on the password alone, not password without encryption as USE_OTA_PASSWORD is:
+    # final validation can merge ota blocks, and a merged block must not lack sha256
+    if CONF_PASSWORD in config:
+        base.append("sha256")
+    if CONF_ENCRYPTION in config:
+        base.append("noise")
     return base
 
 
@@ -53,65 +78,58 @@ esphome = cg.esphome_ns.namespace("esphome")
 ESPHomeOTAComponent = esphome.class_("ESPHomeOTAComponent", OTAComponent)
 
 
+def _check_same_port_merge(merged: ConfigType, ota_conf: ConfigType) -> None:
+    if merged[CONF_VERSION] != ota_conf.get(CONF_VERSION):
+        raise cv.Invalid(
+            f"Found multiple configurations but {CONF_VERSION} is inconsistent"
+        )
+    if merged[CONF_ID].is_manual and ota_conf.get(CONF_ID).is_manual:
+        raise cv.Invalid(f"Found multiple configurations but {CONF_ID} is inconsistent")
+    if (
+        CONF_PASSWORD in merged
+        and CONF_PASSWORD in ota_conf
+        and merged[CONF_PASSWORD] != ota_conf[CONF_PASSWORD]
+    ):
+        raise cv.Invalid(
+            f"Found multiple configurations but {CONF_PASSWORD} is inconsistent"
+        )
+    # Encryption blocks conflict only when both pin a key; a bare
+    # `encryption:` (a package/device split) is compatible with a
+    # keyed one, and merge_config yields the keyed result
+    merged_enc = merged.get(CONF_ENCRYPTION, {})
+    other_enc = ota_conf.get(CONF_ENCRYPTION, {})
+    for option in (CONF_KEY, CONF_OLD_KEY):
+        merged_key = merged_enc.get(option)
+        other_key = other_enc.get(option)
+        if merged_key and other_key and merged_key != other_key:
+            raise cv.Invalid(
+                f"Found multiple configurations but {CONF_ENCRYPTION} "
+                f"{option} is inconsistent"
+            )
+
+
 def ota_esphome_final_validate(config: ConfigType) -> None:
     full_conf = fv.full_config.get()
-    full_ota_conf = full_conf[CONF_OTA]
-    new_ota_conf = []
-    merged_ota_esphome_configs_by_port = {}
-    ports_with_merged_configs = []
+    full_ota_conf = full_conf[OTA_DOMAIN]
     for ota_conf in full_ota_conf:
-        if ota_conf.get(CONF_PLATFORM) == CONF_ESPHOME:
-            if (
-                conf_port := ota_conf.get(CONF_PORT)
-            ) not in merged_ota_esphome_configs_by_port:
-                merged_ota_esphome_configs_by_port[conf_port] = ota_conf
-            else:
-                if merged_ota_esphome_configs_by_port[conf_port][
-                    CONF_VERSION
-                ] != ota_conf.get(CONF_VERSION):
-                    raise cv.Invalid(
-                        f"Found multiple configurations but {CONF_VERSION} is inconsistent"
-                    )
-                if (
-                    merged_ota_esphome_configs_by_port[conf_port][CONF_ID].is_manual
-                    and ota_conf.get(CONF_ID).is_manual
-                ):
-                    raise cv.Invalid(
-                        f"Found multiple configurations but {CONF_ID} is inconsistent"
-                    )
-                if (
-                    CONF_PASSWORD in merged_ota_esphome_configs_by_port[conf_port]
-                    and CONF_PASSWORD in ota_conf
-                    and merged_ota_esphome_configs_by_port[conf_port][CONF_PASSWORD]
-                    != ota_conf[CONF_PASSWORD]
-                ):
-                    raise cv.Invalid(
-                        f"Found multiple configurations but {CONF_PASSWORD} is inconsistent"
-                    )
-                # Encryption blocks conflict only when both pin a key; a bare
-                # `encryption:` (a package/device split) is compatible with a
-                # keyed one, and merge_config yields the keyed result
-                merged_key = (
-                    merged_ota_esphome_configs_by_port[conf_port]
-                    .get(CONF_ENCRYPTION, {})
-                    .get(CONF_KEY)
-                )
-                other_key = ota_conf.get(CONF_ENCRYPTION, {}).get(CONF_KEY)
-                if merged_key and other_key and merged_key != other_key:
-                    raise cv.Invalid(
-                        f"Found multiple configurations but {CONF_ENCRYPTION} is inconsistent"
-                    )
-
-                ports_with_merged_configs.append(conf_port)
-                merged_ota_esphome_configs_by_port[conf_port] = merge_config(
-                    merged_ota_esphome_configs_by_port[conf_port], ota_conf
-                )
-            if ota_conf.get(CONF_ALLOW_PARTITION_ACCESS) and not CORE.is_esp32:
-                raise cv.Invalid(
-                    f"{CONF_ALLOW_PARTITION_ACCESS} is only supported on the esp32"
-                )
-        else:
-            new_ota_conf.append(ota_conf)
+        if (
+            ota_conf.get(CONF_PLATFORM) == DOMAIN
+            and ota_conf.get(CONF_ALLOW_PARTITION_ACCESS)
+            and not CORE.is_esp32
+        ):
+            raise cv.Invalid(
+                f"{CONF_ALLOW_PARTITION_ACCESS} is only supported on the esp32"
+            )
+    result = merge_platform_entries(
+        full_ota_conf,
+        DOMAIN,
+        key=lambda ota_conf: ota_conf.get(CONF_PORT),
+        check=_check_same_port_merge,
+    )
+    merged_ota_esphome_configs_by_port = result.merged
+    ports_with_merged_configs = [
+        port for port, count in result.counts.items() for _ in range(count - 1)
+    ]
 
     if len(merged_ota_esphome_configs_by_port) > 1:
         raise cv.Invalid(
@@ -120,8 +138,6 @@ def ota_esphome_final_validate(config: ConfigType) -> None:
             f"{sorted(merged_ota_esphome_configs_by_port.keys())}. Consolidate "
             f"onto a single port; configs sharing a port are merged automatically."
         )
-
-    new_ota_conf.extend(merged_ota_esphome_configs_by_port.values())
 
     api_conf = full_conf.get(CONF_API) or {}
     for ota_conf in merged_ota_esphome_configs_by_port.values():
@@ -132,20 +148,12 @@ def ota_esphome_final_validate(config: ConfigType) -> None:
             _resolve_encryption_key(encryption_conf, api_conf)
         elif CONF_PASSWORD in ota_conf and static_encryption_key(api_conf) is not None:
             _LOGGER.warning(
-                "'%s' %s wastes significant flash and RAM (about 3.5 KB and 60 "
-                "bytes plus the password on the heap): the device already offers "
-                "encryption with the '%s' %s %s, which authenticates any uploader "
-                "that takes it, and a password only matters for uploaders without "
-                "encryption support; remove '%s' and add '%s' under '%s' so "
-                "uploads use the key and encryption is required",
+                "'%s' %s wastes significant flash and RAM; "
+                "using '%s' instead is recommended - "
+                "see https://esphome.io/components/ota/esphome/#configuration-variables",
                 CONF_OTA,
                 CONF_PASSWORD,
-                CONF_API,
                 CONF_ENCRYPTION,
-                CONF_KEY,
-                CONF_PASSWORD,
-                CONF_ENCRYPTION,
-                CONF_OTA,
             )
         elif (
             CONF_PASSWORD in ota_conf
@@ -166,9 +174,17 @@ def ota_esphome_final_validate(config: ConfigType) -> None:
                 CONF_PASSWORD,
             )
     # web_server and prometheus keep the shared listener up; the captive
-    # portal's copy only exists on the fallback AP and is the recovery path
+    # portal's copy only exists on the fallback AP and is the recovery path.
+    # web_server `ota: false` gates /update behind the captive portal on
+    # every listener
+    web_server_conf = full_conf.get(CONF_WEB_SERVER)
+    plaintext_update_reachable = (
+        web_server_conf.get(CONF_OTA) is not False
+        if web_server_conf is not None
+        else "prometheus" in full_conf
+    )
     if (
-        (CONF_WEB_SERVER in full_conf or "prometheus" in full_conf)
+        plaintext_update_reachable
         and any(conf.get(CONF_PLATFORM) == CONF_WEB_SERVER for conf in full_ota_conf)
         and any(
             CONF_ENCRYPTION in conf
@@ -181,7 +197,7 @@ def ota_esphome_final_validate(config: ConfigType) -> None:
             CONF_WEB_SERVER,
         )
 
-    full_conf[CONF_OTA] = new_ota_conf
+    full_conf[OTA_DOMAIN] = result.entries
     fv.full_config.set(full_conf)
 
     if len(ports_with_merged_configs) > 0:
@@ -198,7 +214,8 @@ def _resolve_encryption_key(encryption_conf: ConfigType, api_conf: ConfigType) -
     """Resolve the one encryption key per device into the ota block.
 
     An explicit ota key must match the api key, a bare block inherits it,
-    a runtime provisioned api key cannot be inherited.
+    a runtime provisioned api key cannot be inherited, and an old_key equal
+    to the resolved key is a leftover from a finished rotation.
     """
     api_key = api_conf.get(CONF_ENCRYPTION, {}).get(CONF_KEY)
     if ota_key := encryption_conf.get(CONF_KEY):
@@ -221,17 +238,72 @@ def _resolve_encryption_key(encryption_conf: ConfigType, api_conf: ConfigType) -
         )
     else:
         encryption_conf[CONF_KEY] = api_key
+    if encryption_conf.get(CONF_OLD_KEY) == encryption_conf[CONF_KEY]:
+        raise cv.Invalid(
+            f"'{CONF_OLD_KEY}' is the same as '{CONF_KEY}'; remove '{CONF_OLD_KEY}' "
+            "once the device runs the new key"
+        )
+
+
+# Uploader side options live only on the ota block; the api block keeps the
+# shared schema. The firmware is built with `key` alone, `old_key` never
+# reaches the device
+_ENCRYPTION_SCHEMA = ENCRYPTION_SCHEMA.extend(
+    {
+        cv.Optional(CONF_OLD_KEY): cv.sensitive(validate_encryption_key),
+        cv.Optional(CONF_ALLOW_PLAINTEXT_UPLOAD): cv.boolean,
+    }
+)
+
+
+def _encryption_schema(config: ConfigType | None) -> ConfigType:
+    # Only a bare `encryption:` block is keyless; `false` or a list must fail
+    return _ENCRYPTION_SCHEMA({} if config is None else config)
 
 
 # Also called on merged same-port configs in final validate, where schemas
 # do not run
 def _validate_no_password_with_encryption(config: ConfigType) -> ConfigType:
-    if CONF_PASSWORD in config and CONF_ENCRYPTION in config:
-        raise cv.Invalid(
-            f"'{CONF_PASSWORD}' cannot be combined with '{CONF_ENCRYPTION}'; the "
-            f"encryption key already authenticates the uploader, remove '{CONF_PASSWORD}'"
-        )
-    return config
+    if (
+        CONF_PASSWORD not in config
+        or (encryption := config.get(CONF_ENCRYPTION)) is None
+    ):
+        return config
+    # The migration install may still have to answer the old firmware's
+    # password prompt on the plaintext leg; the password is not built in
+    if encryption.get(CONF_ALLOW_PLAINTEXT_UPLOAD):
+        return config
+    raise cv.Invalid(
+        f"'{CONF_PASSWORD}' cannot be combined with '{CONF_ENCRYPTION}'; the "
+        f"encryption key already authenticates the uploader, remove '{CONF_PASSWORD}' "
+        f"(or set '{CONF_ALLOW_PLAINTEXT_UPLOAD}: true' for the one install that "
+        f"migrates a device still asking for it)"
+    )
+
+
+# Platforms with an OTA flash backend (ota_backend_factory.h)
+_SUPPORTED_PLATFORMS = [
+    PLATFORM_ESP8266,
+    PLATFORM_ESP32,
+    PLATFORM_RP2,
+    PLATFORM_BK72XX,
+    PLATFORM_LN882X,
+    PLATFORM_RTL87XX,
+    PLATFORM_HOST,
+]
+
+
+def _validate_platform(config: ConfigType) -> ConfigType:
+    if CORE.target_platform in _SUPPORTED_PLATFORMS:
+        return config
+    hint = (
+        f"; use '{CONF_PLATFORM}: zephyr_mcumgr' for OTA updates on nRF52"
+        if CORE.is_nrf52
+        else ""
+    )
+    raise cv.Invalid(
+        f"'{CONF_PLATFORM}: {DOMAIN}' is not supported on {CORE.target_platform}{hint}"
+    )
 
 
 def _consume_ota_sockets(config: ConfigType) -> ConfigType:
@@ -245,23 +317,15 @@ def _consume_ota_sockets(config: ConfigType) -> ConfigType:
 
 
 CONFIG_SCHEMA = cv.All(
+    _validate_platform,
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(ESPHomeOTAComponent),
             cv.Optional(CONF_VERSION, default=2): cv.one_of(1, 2, int=True),
-            cv.SplitDefault(
-                CONF_PORT,
-                esp8266=8266,
-                esp32=3232,
-                rp2=2040,
-                bk72xx=8892,
-                ln882x=8820,
-                rtl87xx=8892,
-                host=8082,
-            ): cv.port,
+            cv.SplitDefault(CONF_PORT, **DEFAULT_OTA_PORTS): cv.port,
             cv.Optional(CONF_ALLOW_PARTITION_ACCESS, default=False): cv.boolean,
             cv.Optional(CONF_PASSWORD): cv.sensitive(),
-            cv.Optional(CONF_ENCRYPTION): encryption_schema,
+            cv.Optional(CONF_ENCRYPTION): _encryption_schema,
             cv.Optional(CONF_NUM_ATTEMPTS): cv.invalid(
                 f"'{CONF_SAFE_MODE}' (and its related configuration variables) has moved from 'ota' to its own component. See https://esphome.io/components/safe_mode"
             ),
@@ -283,8 +347,17 @@ FINAL_VALIDATE_SCHEMA = ota_esphome_final_validate
 
 
 FILTER_SOURCE_FILES = filter_source_files_from_defines(
-    {"ota_esphome_noise.cpp": "USE_OTA_ENCRYPTION"}
+    {
+        "ota_esphome_noise.cpp": "USE_OTA_ENCRYPTION",
+        "ota_esphome_inflate_session.cpp": "USE_OTA_DEFLATE",
+        "ota_esphome_inflate.c": "USE_OTA_DEFLATE",
+    }
 )
+
+
+def enable_deflate() -> None:
+    """Compile the on-the-fly inflater for compressed uploads."""
+    cg.add_define("USE_OTA_DEFLATE")
 
 
 @coroutine_with_priority(CoroPriority.OTA_UPDATES)
@@ -296,7 +369,10 @@ async def to_code(config: ConfigType) -> None:
     # An empty password opts in to the auth code path so set_auth_password() can be
     # called at runtime (e.g. to rotate the password from a lambda). When `password:`
     # is omitted entirely, the auth path is excluded to save flash on small devices.
-    if CONF_PASSWORD in config:
+    # A password is never built in next to encryption: validation only lets
+    # the two coexist for the migration install, where the password answers
+    # the running firmware and the build is authenticated by the key
+    if CONF_PASSWORD in config and CONF_ENCRYPTION not in config:
         cg.add_define("USE_OTA_PASSWORD")
         if config[CONF_PASSWORD]:
             cg.add(var.set_auth_password(config[CONF_PASSWORD]))
@@ -305,23 +381,23 @@ async def to_code(config: ConfigType) -> None:
     if config.get(CONF_ALLOW_PARTITION_ACCESS):
         cg.add_define("USE_OTA_PARTITIONS")
 
+    # ESP8266 and RP2040 inflate gzip at reboot; the rest inflate on the fly
+    if not (CORE.is_esp8266 or CORE.is_rp2):
+        enable_deflate()
+
     # One key per device: an api encryption block supplies it (static or
     # runtime) and offers; the ota block only adds the requirement
     api_conf = CORE.config.get(CONF_API) or {}
-    encryption_conf = config.get(CONF_ENCRYPTION)
-    own_key = None
-    if encryption_conf is not None and static_encryption_key(api_conf) is None:
-        own_key = encryption_conf[CONF_KEY]
-    if own_key is not None:
+    if key := static_encryption_key(config) or static_encryption_key(api_conf):
+        # Build time key: the ota keeps its own pointer so safe mode, which
+        # has no api server, still has it
         cg.add_define("USE_OTA_ENCRYPTION")
-        cg.add(var.set_noise_psk(new_psk_progmem(config[CONF_ID], own_key)))
+        cg.add(var.set_noise_psk(new_psk_progmem(key)))
     elif CONF_ENCRYPTION in api_conf:
+        # Runtime key: found in the api server, or in preferences in safe mode
         cg.add_define("USE_OTA_ENCRYPTION")
-        cg.add_define("USE_OTA_ENCRYPTION_FROM_API")
-        if static_encryption_key(api_conf) is None:
-            # The key arrives at runtime, so the offer has to look for it
-            cg.add_define("USE_OTA_ENCRYPTION_PROVISIONED")
-    if encryption_conf is not None:
+        cg.add_define("USE_OTA_ENCRYPTION_PROVISIONED")
+    if CONF_ENCRYPTION in config:
         cg.add_define("USE_OTA_ENCRYPTION_REQUIRED")
 
     # Build flag so lwip_fast_select.c (a .c file that can't include defines.h) sees it.

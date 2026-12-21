@@ -20,9 +20,6 @@ ROUTE_LOCAL = "local"
 
 uart_mux_ns = cg.esphome_ns.namespace("uart_mux")
 UARTMux = uart_mux_ns.class_("UARTMux", uart.UARTComponent, cg.Component)
-SelectLocalAction = uart_mux_ns.class_("SelectLocalAction", automation.Action)
-SelectBridgeAction = uart_mux_ns.class_("SelectBridgeAction", automation.Action)
-IsLocalCondition = uart_mux_ns.class_("IsLocalCondition", automation.Condition)
 
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
@@ -40,7 +37,7 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _final_validate(config: ConfigType) -> ConfigType:
+def _final_validate(config: ConfigType) -> None:
     # Two muxes on one bridge would each believe they own the bus.
     owned = fv.full_config.get().data.setdefault(DOMAIN, set())
     bridge_id = str(config[CONF_BRIDGE_ID])
@@ -51,7 +48,6 @@ def _final_validate(config: ConfigType) -> ConfigType:
             [CONF_BRIDGE_ID],
         )
     owned.add(bridge_id)
-    return config
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
@@ -59,8 +55,7 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 
 async def to_code(config: ConfigType) -> None:
     bridge = await cg.get_variable(config[CONF_BRIDGE_ID])
-    var = cg.new_Pvariable(config[CONF_ID], bridge)
-    await cg.register_component(var, config)
+    var = await cg.new_component(config, bridge)
     if config[CONF_INITIAL_ROUTE] == ROUTE_LOCAL:
         cg.add(var.set_start_local(True))
 
@@ -70,15 +65,16 @@ UART_MUX_ACTION_SCHEMA = automation.maybe_simple_id(
 )
 
 
-automation.register_simple_action(
-    "uart_mux.select_local", SelectLocalAction, UART_MUX_ACTION_SCHEMA, synchronous=True
-)
-automation.register_simple_action(
-    "uart_mux.select_bridge",
-    SelectBridgeAction,
+automation.register_apply_action(
+    "uart_mux.select_local",
     UART_MUX_ACTION_SCHEMA,
-    synchronous=True,
+    automation.ApplyCall("select_local()"),
 )
-automation.register_simple_condition(
-    "uart_mux.is_local", IsLocalCondition, UART_MUX_ACTION_SCHEMA
+automation.register_apply_action(
+    "uart_mux.select_bridge",
+    UART_MUX_ACTION_SCHEMA,
+    automation.ApplyCall("select_bridge()"),
+)
+automation.register_apply_condition(
+    "uart_mux.is_local", UART_MUX_ACTION_SCHEMA, "is_local()"
 )

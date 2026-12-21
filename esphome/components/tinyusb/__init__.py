@@ -1,6 +1,6 @@
 from esphome import automation, final_validate as fv, pins
 import esphome.codegen as cg
-from esphome.components import esp32
+from esphome.components import esp32, logger
 from esphome.components.esp32 import (
     VARIANT_ESP32H4,
     VARIANT_ESP32P4,
@@ -11,13 +11,11 @@ from esphome.components.esp32 import (
     add_idf_sdkconfig_option,
 )
 import esphome.config_validation as cv
-from esphome.const import CONF_HARDWARE_UART, CONF_ID
-from esphome.core import ID
-from esphome.cpp_generator import MockObj, TemplateArgsType
 from esphome.types import ConfigType
 
 CODEOWNERS = ["@kbx81"]
 CONFLICTS_WITH = ["usb_host"]
+DOMAIN = "tinyusb"
 
 CONF_ON_MOUNT = "on_mount"
 CONF_ON_UNMOUNT = "on_unmount"
@@ -34,11 +32,10 @@ CONF_VBUS_MONITOR_PIN = "vbus_monitor_pin"
 # esp_tinyusb's driver install (descriptors_set fails with no class and no
 # user-provided full_speed_config), which trips the task watchdog before
 # loop() ever runs.
-_USB_CLASS_COMPONENTS = ("usb_cdc_acm",)
+_USB_CLASS_COMPONENTS = ("usb_cdc_acm", "tinyusb_keyboard")
 
 tinyusb_ns = cg.esphome_ns.namespace("tinyusb")
 TinyUSB = tinyusb_ns.class_("TinyUSB", cg.Component)
-IsMountedCondition = tinyusb_ns.class_("IsMountedCondition", automation.Condition)
 
 _CALLBACK_AUTOMATIONS = (
     automation.CallbackAutomation(
@@ -98,8 +95,7 @@ def _final_validate(config: ConfigType) -> None:
     # tinyusb owns the USB OTG peripheral. The logger's USB_CDC backend routes
     # the ROM console through that same peripheral, so the two cannot coexist.
     # (USB_SERIAL_JTAG is a separate peripheral and is fine alongside tinyusb.)
-    logger_config = full_config.get("logger")
-    if logger_config and logger_config.get(CONF_HARDWARE_UART) == "USB_CDC":
+    if logger.configured_hardware_uart() == logger.USB_CDC:
         raise cv.Invalid(
             "'tinyusb' cannot be used with 'logger.hardware_uart: USB_CDC' "
             "because both share the USB OTG peripheral. Set "
@@ -113,8 +109,7 @@ FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 async def to_code(config: ConfigType) -> None:
-    var = cg.new_Pvariable(config[CONF_ID])
-    await cg.register_component(var, config)
+    var = await cg.new_component(config)
 
     # Set USB device descriptor properties
     cg.add(var.set_usb_desc_product_id(config[CONF_USB_PRODUCT_ID]))
@@ -124,28 +119,19 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_usb_desc_product(config[CONF_USB_PRODUCT_STR]))
     if config[CONF_USB_SERIAL_STR]:
         cg.add(var.set_usb_desc_serial(config[CONF_USB_SERIAL_STR]))
-    if (vbus_pin := config.get(CONF_VBUS_MONITOR_PIN)) is not None:
-        cg.add(var.set_vbus_monitor_pin(vbus_pin))
+    cg.add_optional(var.set_vbus_monitor_pin, config.get(CONF_VBUS_MONITOR_PIN))
 
     await automation.build_callback_automations(var, config, _CALLBACK_AUTOMATIONS)
 
-    add_idf_component(name="espressif/esp_tinyusb", ref="2.2.1")
+    add_idf_component(name="espressif/esp_tinyusb", ref="3.0.1")
 
     add_idf_sdkconfig_option("CONFIG_TINYUSB_DESC_USE_ESPRESSIF_VID", False)
     add_idf_sdkconfig_option("CONFIG_TINYUSB_DESC_USE_DEFAULT_PID", False)
     add_idf_sdkconfig_option("CONFIG_TINYUSB_DESC_BCD_DEVICE", 0x0100)
 
 
-@automation.register_condition(
+automation.register_apply_condition(
     "tinyusb.is_mounted",
-    IsMountedCondition,
     cv.Schema({cv.GenerateID(): cv.use_id(TinyUSB)}),
+    "is_mounted()",
 )
-async def tinyusb_is_mounted_to_code(
-    config: ConfigType,
-    condition_id: ID,
-    template_arg: cg.TemplateArguments,
-    args: TemplateArgsType,
-) -> MockObj:
-    paren = await cg.get_variable(config[CONF_ID])
-    return cg.new_Pvariable(condition_id, template_arg, paren)
