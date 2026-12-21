@@ -236,7 +236,7 @@ void HiResI2SSpeaker::set_mute_state(bool mute_state) {
 
 void HiResI2SSpeaker::update_gain_() {
 #ifdef USE_AUDIO_DAC
-  if (this->audio_dac_ != nullptr) {
+  if (this->has_audio_dac_()) {
     this->gain_q16_ = UNITY_GAIN;  // Lautstärke regelt der DAC in Hardware
     return;
   }
