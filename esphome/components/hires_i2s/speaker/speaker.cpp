@@ -13,7 +13,7 @@
 
 namespace esphome::hires_i2s {
 
-static const char *const TAG = "hires_i2s.speaker";
+ESPHOME_LOG_TAG(TAG, "hires_i2s.speaker");
 
 // Befehle: von start()/stop()/finish() aus beliebigen Tasks gesetzt.
 static constexpr EventBits_t COMMAND_START = 1 << 0;

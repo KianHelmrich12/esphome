@@ -18,6 +18,7 @@ from esphome.const import (
 from esphome.core import CORE
 from esphome.coroutine import CoroPriority, coroutine_with_priority
 import esphome.final_validate as fv
+from esphome.types import ConfigType
 
 AUTO_LOAD = ["audio", "ring_buffer"]
 DEPENDENCIES = ["esp32"]
@@ -72,13 +73,12 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
-def _final_validate(config):
+def _final_validate(config: ConfigType) -> None:
     if CONF_SENDSPIN_BIT_DEPTH in config and not _sendspin_player_config():
         raise cv.Invalid(
             f"'{CONF_SENDSPIN_BIT_DEPTH}' needs a 'media_source' with 'platform: sendspin'",
             path=[CONF_SENDSPIN_BIT_DEPTH],
         )
-    return config
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
