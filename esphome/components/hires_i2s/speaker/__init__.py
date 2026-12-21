@@ -153,7 +153,8 @@ async def _announce_sendspin_bit_depth(bit_depth: int) -> None:
         ("audio_formats", formats),
         ("audio_buffer_capacity", player[CONF_BUFFER_SIZE]),
         ("fixed_delay_us", player[sendspin.CONF_FIXED_DELAY]),
-        ("initial_static_delay_ms", player[sendspin.CONF_INITIAL_STATIC_DELAY]),
+        # sendspin-cpp 0.10 hat das Feld von initial_static_delay_ms in initial_output_delay_ms umbenannt.
+        ("initial_output_delay_ms", player[sendspin.CONF_INITIAL_STATIC_DELAY]),
         ("psram_stack", player.get(CONF_TASK_STACK_IN_PSRAM, False)),
     ]
     if (decode_memory := player.get(sendspin.CONF_DECODE_MEMORY)) is not None:
