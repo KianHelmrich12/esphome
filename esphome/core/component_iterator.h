@@ -1,7 +1,7 @@
 #pragma once
 
 #include "esphome/core/component.h"
-#include "esphome/core/controller.h"
+#include "esphome/core/entity_includes.h"
 #include "esphome/core/helpers.h"
 
 #ifdef USE_CAMERA
@@ -106,7 +106,8 @@ class ComponentIterator {
       return true;
     }
     typename Container::value_type item = items[this->at_];
-    if ((item->is_internal() && !this->include_internal_) || (this->*on_item)(item)) {
+    // include_internal_ first: test builds never construct their entities
+    if ((!this->include_internal_ && item->is_internal()) || (this->*on_item)(item)) {
       this->at_++;
       return true;
     }
